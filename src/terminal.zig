@@ -335,16 +335,117 @@ pub fn draw(self: *Term, content: []const Drawable) void {
     }
 }
 
-fn different_chars(drawn: Pixel, rendered: Pixel) bool {
-    return drawn.symbol != rendered.symbol or
-        drawn.style.background != rendered.style.background or
-        drawn.style.foreground != rendered.style.foreground or
-        drawn.style.bold != rendered.style.bold or
-        drawn.style.dim != rendered.style.dim or
-        drawn.style.italic != rendered.style.italic or
-        drawn.style.underline != rendered.style.underline or
-        drawn.style.reverse != rendered.style.reverse or
-        drawn.style.strikethrough != rendered.style.strikethrough;
+/// Writes a string to the terminal grid at the specified position.
+/// Uses custom style mapping provided in the `options` anytype struct.
+/// Tracks tags implicitly with a bitfield, so identical tags act as toggles!
+/// Example: `term.print(pos, "Normal {hot}Warning!{hot} Normal", .{ .hot = Term.Style{ .bold = true } })`
+pub fn print(self: *Term, comptime text: []const u8, options: anytype, pos: Position) void {
+    const OptsT = @TypeOf(options);
+    if (@typeInfo(OptsT) != .@"struct") @compileError("The options parameter must be a struct!");
+
+    const num_fields = std.meta.fields(OptsT).len;
+
+    // Compile-time validation of tags to ensure the user doesn't misspell fields
+    comptime {
+        var i: usize = 0;
+        while (i < text.len) {
+            if (text[i] == '{') {
+                if (i + 1 < text.len and text[i + 1] == '{') {
+                    i += 2;
+                    continue;
+                }
+
+                if (std.mem.indexOfScalarPos(u8, text, i, '}')) |end_idx| {
+                    const tag = text[i + 1 .. end_idx];
+
+                    if (!@hasField(OptsT, tag)) @compileError(std.fmt.comptimePrint("Tag '{{{s}}}' not found in options struct.", .{tag}));
+
+                    i = end_idx + 1;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+    }
+
+    var current_style: Style = .{};
+
+    // An IntegerBitSet acts exactly like a packed struct of booleans in memory.
+    // Each field name from the options maps strictly to an index in this bitfield.
+    var active_tags = std.bit_set.IntegerBitSet(num_fields).initEmpty();
+
+    var current_pos = pos;
+    var i: usize = 0;
+
+    while (i < text.len) {
+        if (text[i] == '{') {
+            // Check for escaped '{'
+            if (i + 1 < text.len and text[i + 1] == '{') {
+                const symbol = '{';
+                if (current_pos.x < self.window.size.length and current_pos.y < self.window.size.height) {
+                    const resolved_position = (current_pos.y * self.window.size.length) + current_pos.x;
+                    self.draw_buffer[resolved_position] = .{ .symbol = symbol, .style = current_style };
+                }
+                current_pos.x += 1;
+                i += 2;
+                continue;
+            }
+
+            // Look for the closing bracket to parse the tag
+            if (std.mem.indexOf(u8, text[i..], "}")) |end_rel| {
+                const end_idx = i + end_rel;
+                const tag = text[i + 1 .. end_idx];
+
+                if (num_fields > 0) {
+                    // 1. Toggle the exact bit representing this tag
+                    inline for (std.meta.fields(OptsT), 0..) |field, field_idx|
+                        if (std.mem.eql(u8, tag, field.name))
+                            active_tags.toggle(field_idx);
+
+                    // 2. Rebuild the current style from the default, applying all currently active tags
+                    current_style = .{};
+                    inline for (std.meta.fields(OptsT), 0..) |field, field_idx| {
+                        if (active_tags.isSet(field_idx)) {
+                            const opt_style = @field(options, field.name);
+                            const default_style = Style{};
+
+                            inline for (std.meta.fields(Style)) |style_field| {
+                                const opt_val = @field(opt_style, style_field.name);
+                                const default_val = @field(default_style, style_field.name);
+
+                                if (!std.meta.eql(opt_val, default_val))
+                                    @field(current_style, style_field.name) = opt_val;
+                            }
+                        }
+                    }
+                }
+
+                i = end_idx + 1;
+                continue;
+            }
+        }
+
+        // Handle newlines by resetting X and incrementing Y
+        if (text[i] == '\n') {
+            current_pos.y += 1;
+            current_pos.x = pos.x; // Return to the starting X coordinate of the print call
+            i += 1;
+            continue;
+        }
+
+        // Decode UTF-8 character or fallback to ASCII
+        const char_len = std.unicode.utf8ByteSequenceLength(text[i]) catch 1;
+        const symbol = if (char_len == 1) text[i] else std.unicode.utf8Decode(text[i .. i + char_len]) catch '?';
+
+        // Draw if within bounds
+        if (current_pos.x < self.window.size.length and current_pos.y < self.window.size.height) {
+            const resolved_position = (current_pos.y * self.window.size.length) + current_pos.x;
+            self.draw_buffer[resolved_position] = .{ .symbol = symbol, .style = current_style };
+        }
+
+        current_pos.x += 1;
+        i += char_len;
+    }
 }
 
 fn style_diff(window_style: Style, pixel_style: Style) Style {
