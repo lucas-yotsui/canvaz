@@ -335,20 +335,16 @@ pub fn draw(self: *Term, content: []const Drawable) void {
     }
 }
 
-/// Writes a string to the terminal grid at the specified position.
-/// Uses custom style mapping provided in the `options` anytype struct.
-/// Tracks tags implicitly with a bitfield, so identical tags act as toggles!
-/// Example: `term.print(pos, "Normal {hot}Warning!{hot} Normal", .{ .hot = Term.Style{ .bold = true } })`
-pub fn print(self: *Term, comptime text: []const u8, options: anytype, pos: Position) void {
-    const OptsT = @TypeOf(options);
-    if (@typeInfo(OptsT) != .@"struct") @compileError("The options parameter must be a struct!");
-
-    const num_fields = std.meta.fields(OptsT).len;
-
-    // Compile-time validation of tags to ensure the user doesn't misspell fields
+/// Parses a format string at compile-time to generate a strongly-typed
+/// options struct containing a field for every unique tag.
+fn PrintOptions(comptime text: []const u8) type {
     comptime {
+        const MAX_TAGS = std.mem.count(u8, text, "{");
+        var tags: [MAX_TAGS][:0]const u8 = undefined;
+        var tag_count: usize = 0;
+
         var i: usize = 0;
-        while (i < text.len) {
+        while (i < text.len) : (i += 1) {
             if (text[i] == '{') {
                 if (i + 1 < text.len and text[i + 1] == '{') {
                     i += 2;
@@ -358,20 +354,52 @@ pub fn print(self: *Term, comptime text: []const u8, options: anytype, pos: Posi
                 if (std.mem.indexOfScalarPos(u8, text, i, '}')) |end_idx| {
                     const tag = text[i + 1 .. end_idx];
 
-                    if (!@hasField(OptsT, tag)) @compileError(std.fmt.comptimePrint("Tag '{{{s}}}' not found in options struct.", .{tag}));
+                    const exists = for (tags[0..tag_count]) |existing| {
+                        if (std.mem.eql(u8, existing, tag))
+                            break true;
+                    } else false;
+
+                    if (!exists) {
+                        tags[tag_count] = std.fmt.comptimePrint("{s}", .{tag});
+                        tag_count += 1;
+                    }
 
                     i = end_idx + 1;
                     continue;
                 }
             }
-            i += 1;
         }
+
+        const final_count = tag_count;
+        var fields: [final_count]std.builtin.Type.StructField = undefined;
+
+        for (tags[0..final_count], 0..) |tag, idx| {
+            fields[idx] = std.builtin.Type.StructField{
+                .name = tag,
+                .type = Style,
+                .default_value_ptr = null,
+                .is_comptime = false,
+                .alignment = @alignOf(Style),
+            };
+        }
+
+        return @Type(.{ .@"struct" = .{
+            .layout = .auto,
+            .fields = &fields,
+            .decls = &.{},
+            .is_tuple = false,
+        } });
     }
+}
+
+/// Writes a string to the terminal grid at the specified position.
+/// Uses strongly-typed struct automatically generated from the format string
+/// Example: `term.print("{hot}Warning!{hot}", .{ .hot = Term.Style{ .bold = true } }, pos)`
+pub fn print(self: *Term, comptime text: []const u8, options: PrintOptions(text), pos: Position) void {
+    const OptsT = PrintOptions(text);
+    const num_fields = std.meta.fields(OptsT).len;
 
     var current_style: Style = .{};
-
-    // An IntegerBitSet acts exactly like a packed struct of booleans in memory.
-    // Each field name from the options maps strictly to an index in this bitfield.
     var active_tags = std.bit_set.IntegerBitSet(num_fields).initEmpty();
 
     var current_pos = pos;
@@ -392,12 +420,11 @@ pub fn print(self: *Term, comptime text: []const u8, options: anytype, pos: Posi
             }
 
             // Look for the closing bracket to parse the tag
-            if (std.mem.indexOf(u8, text[i..], "}")) |end_rel| {
-                const end_idx = i + end_rel;
+            if (std.mem.indexOfScalarPos(u8, text, i, '}')) |end_idx| {
                 const tag = text[i + 1 .. end_idx];
 
                 if (num_fields > 0) {
-                    // 1. Toggle the exact bit representing this tag
+                    // 1. Toggle the bit representing this tag
                     inline for (std.meta.fields(OptsT), 0..) |field, field_idx|
                         if (std.mem.eql(u8, tag, field.name))
                             active_tags.toggle(field_idx);
