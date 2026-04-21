@@ -1,5 +1,6 @@
 const std = @import("std");
 const ansi = @import("ANSI.zig");
+const SizeWatcher = @import("size_watcher.zig");
 
 const Term = @This();
 
@@ -116,11 +117,14 @@ pub fn init(alloc: std.mem.Allocator) !Term {
     try terminal.stdout_writer.interface.flush();
 
     try terminal.update_size();
+    SizeWatcher.init();
 
     return terminal;
 }
 
 pub fn deinit(self: *Term) void {
+    SizeWatcher.deinit();
+
     ansi.reset_style(&self.stdout_writer.interface) catch @panic("Failed to reset the style!! Sorry :(");
     ansi.show_cursor(&self.stdout_writer.interface) catch @panic("Failed to restore the regular cursor!! Sorry :(");
     ansi.disable_mouse_tracking(&self.stdout_writer.interface) catch @panic("Failed to disable the mouse tracking!! Sorry :(");
@@ -209,7 +213,16 @@ pub const Event = union(enum) {
 };
 
 pub fn poll_event(self: *Term, options: struct { timeout: ?u32 = null }) ?Event {
-    _ = self; // We will use this later for resize checks
+    if (SizeWatcher.resize_flag.load(.monotonic)) {
+        SizeWatcher.resize_flag.store(false, .monotonic);
+
+        self.update_size() catch return null;
+
+        return Event{ .resize = .{
+            .height = self.window.size.height,
+            .length = self.window.size.length,
+        } };
+    }
 
     var fds = [_]std.posix.pollfd{
         .{
@@ -222,7 +235,7 @@ pub fn poll_event(self: *Term, options: struct { timeout: ?u32 = null }) ?Event 
     const timeout_ms: i32 = if (options.timeout) |t| @intCast(t) else -1;
 
     const events_ready = std.posix.poll(&fds, timeout_ms) catch return null;
-    if (events_ready == 0) return null;
+    if (events_ready <= 0) return null;
 
     if (fds[0].revents & std.posix.POLL.IN != 0) {
         var buffer: [32]u8 = undefined;
