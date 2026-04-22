@@ -339,19 +339,19 @@ pub fn draw(self: *Term, content: []const Drawable) void {
 /// options struct containing a field for every unique tag.
 fn PrintOptions(comptime text: []const u8) type {
     comptime {
-        const MAX_TAGS = std.mem.count(u8, text, "{");
+        const MAX_TAGS = std.mem.count(u8, text, "<");
         var tags: [MAX_TAGS][:0]const u8 = undefined;
         var tag_count: usize = 0;
 
         var i: usize = 0;
         while (i < text.len) : (i += 1) {
-            if (text[i] == '{') {
-                if (i + 1 < text.len and text[i + 1] == '{') {
+            if (text[i] == '<') {
+                if (i + 1 < text.len and text[i + 1] == '<') {
                     i += 2;
                     continue;
                 }
 
-                if (std.mem.indexOfScalarPos(u8, text, i, '}')) |end_idx| {
+                if (std.mem.indexOfScalarPos(u8, text, i, '>')) |end_idx| {
                     const tag = text[i + 1 .. end_idx];
 
                     const exists = for (tags[0..tag_count]) |existing| {
@@ -394,7 +394,7 @@ fn PrintOptions(comptime text: []const u8) type {
 
 /// Writes a string to the terminal grid at the specified position.
 /// Uses strongly-typed struct automatically generated from the format string
-/// Example: `term.print("{hot}Warning!{hot}", .{ .hot = Term.Style{ .bold = true } }, pos)`
+/// Example: `term.print("<hot>Warning!<hot>", .{ .hot = Term.Style{ .bold = true } }, pos)`
 pub fn print(self: *Term, comptime text: []const u8, options: PrintOptions(text), pos: Position) void {
     const OptsT = PrintOptions(text);
     const num_fields = std.meta.fields(OptsT).len;
@@ -406,10 +406,10 @@ pub fn print(self: *Term, comptime text: []const u8, options: PrintOptions(text)
     var i: usize = 0;
 
     while (i < text.len) {
-        if (text[i] == '{') {
-            // Check for escaped '{'
-            if (i + 1 < text.len and text[i + 1] == '{') {
-                const symbol = '{';
+        if (text[i] == '<') {
+            // Check for escaped '<'
+            if (i + 1 < text.len and text[i + 1] == '<') {
+                const symbol = '<';
                 if (current_pos.x < self.window.size.length and current_pos.y < self.window.size.height) {
                     const resolved_position = (current_pos.y * self.window.size.length) + current_pos.x;
                     self.draw_buffer[resolved_position] = .{ .symbol = symbol, .style = current_style };
@@ -420,7 +420,7 @@ pub fn print(self: *Term, comptime text: []const u8, options: PrintOptions(text)
             }
 
             // Look for the closing bracket to parse the tag
-            if (std.mem.indexOfScalarPos(u8, text, i, '}')) |end_idx| {
+            if (std.mem.indexOfScalarPos(u8, text, i, '>')) |end_idx| {
                 const tag = text[i + 1 .. end_idx];
 
                 if (num_fields > 0) {
